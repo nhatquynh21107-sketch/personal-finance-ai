@@ -577,7 +577,17 @@ def _synthesize_with_gemini(
             f"Câu hỏi hiện tại của người dùng: {query}"
         )
 
-        models_to_try = [model_name] + [m for m in settings.gemini_models if m != model_name]
+        active_defaults = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        deprecated = {"gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-flash-latest"}
+        ordered = (
+            [*active_defaults, *settings.gemini_models]
+            if model_name in deprecated
+            else [model_name, *active_defaults, *settings.gemini_models]
+        )
+        models_to_try: list[str] = []
+        for m in ordered:
+            if m and m not in models_to_try:
+                models_to_try.append(m)
         for m in models_to_try:
             try:
                 resp = client.models.generate_content(model=m, contents=prompt)

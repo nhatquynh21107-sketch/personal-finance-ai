@@ -46,9 +46,8 @@ const SUGGESTED_PROMPTS = [
 ];
 
 const MODEL_OPTIONS = [
-  { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Nhanh)" },
-  { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite" },
-  { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
+  { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite (Nhanh)" },
+  { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Phân tích sâu)" },
 ];
 
 function renderInlineMarkdown(text: string) {
@@ -124,7 +123,7 @@ export default function AIAgentDrawer({
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [modelName, setModelName] = useState("gemini-2.5-flash");
+  const [modelName, setModelName] = useState("gemini-3.5-flash-lite");
   const [streaming, setStreaming] = useState(false);
   const [liveSteps, setLiveSteps] = useState<LiveStep[]>([]);
   const [streamingText, setStreamingText] = useState("");

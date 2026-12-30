@@ -48,7 +48,11 @@ def test_gemini_connection():
         from google import genai  # type: ignore
 
         client = genai.Client(api_key=key)
-        for m in settings.gemini_models:
+        candidates: list[str] = []
+        for m in [*settings.gemini_models, "gemini-3.5-flash-lite", "gemini-3.8-flash"]:
+            if m and m not in candidates:
+                candidates.append(m)
+        for m in candidates:
             try:
                 resp = client.models.generate_content(model=m, contents="Trả lời đúng 1 từ: OK")
                 text = getattr(resp, "text", None)
