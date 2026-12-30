@@ -36,6 +36,38 @@ def list_registered_tools():
     )
 
 
+@router.get("/gemini-test")
+def test_gemini_connection():
+    settings = get_settings()
+    key = settings.gemini_api_key.strip()
+    if not key:
+        return ok({"gemini_configured": False, "error": "GEMINI_API_KEY chưa được cấu hình trong Environment Variables."})
+    masked = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else "***"
+    errors: list[dict[str, str]] = []
+    try:
+        from google import genai  # type: ignore
+
+        client = genai.Client(api_key=key)
+        for m in settings.gemini_models:
+            try:
+                resp = client.models.generate_content(model=m, contents="Trả lời đúng 1 từ: OK")
+                text = getattr(resp, "text", None)
+                if text:
+                    return ok(
+                        {
+                            "gemini_configured": True,
+                            "key_preview": masked,
+                            "working_model": m,
+                            "sample_reply": text.strip()[:60],
+                        }
+                    )
+            except Exception as exc:
+                errors.append({"model": m, "error": str(exc)[:300]})
+    except Exception as exc:
+        errors.append({"model": "init", "error": str(exc)[:300]})
+    return ok({"gemini_configured": True, "key_preview": masked, "working_model": None, "errors": errors})
+
+
 @router.get("/conversations")
 def list_conversations(
     current_user: User = Depends(get_current_user),
