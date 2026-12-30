@@ -24,7 +24,12 @@ from app.core.models import (
     WatchlistItem,
 )
 from app.modules.auth.router import ensure_default_watchlist
-from app.modules.market.service import get_asset_detail_data, get_news_feed
+from app.modules.market.service import (
+    get_asset_detail_data,
+    get_market_trends_data,
+    get_news_feed,
+    serialize_asset_summary,
+)
 
 
 @dataclass
@@ -207,6 +212,23 @@ def tool_get_financial_summary(db: Session, user: User, days: int = 30) -> dict[
 
 
 @registry.register(
+    name="get_market_overview",
+    description="Tổng hợp danh sách cổ phiếu nổi bật (VN & Mỹ), Top tăng/giảm và gợi ý phân bổ danh mục đầu tư",
+    keywords=["co phieu nao", "dau tu gi", "nen mua gi", "danh muc", "tiem nang", "thi truong", "top tang", "phan bo von"],
+)
+def tool_get_market_overview(db: Session, user: User) -> dict[str, Any]:
+    trends = get_market_trends_data(db)
+    us_stocks = db.scalars(select(Asset).where(Asset.asset_type == "stock_us")).all()
+    vn_stocks = db.scalars(select(Asset).where(Asset.asset_type == "stock_vn")).all()
+    return {
+        "top_gainers_vn": trends["top_gainers_vn"][:3],
+        "top_losers_vn": trends["top_losers_vn"][:2],
+        "highlighted_us": [serialize_asset_summary(a) for a in us_stocks[:4]],
+        "highlighted_vn": [serialize_asset_summary(a) for a in vn_stocks[:4]],
+    }
+
+
+@registry.register(
     name="get_asset_detail",
     description="Tra cứu giá hiện tại, biến động, chỉ số P/E, vốn hóa và hiệu suất của cổ phiếu, crypto hoặc hàng hóa",
     keywords=["co phieu", "gia", "dau tu", "phan tich", "aapl", "apple", "fpt", "vcb", "btc", "bitcoin", "vang", "vnindex", "mwg", "hpg", "vnm", "nvda", "msft", "googl"],
@@ -298,17 +320,22 @@ SYMBOL_ALIASES: dict[str, str] = {
     "oil": "CL=F",
 }
 
+GREETING_WORDS = {"alo", "hi", "hello", "hey", "xin chao", "chao", "chao ban", "helo", "test", "ok", "cam on", "thanks"}
+
+
+def _is_casual_greeting(text: str) -> bool:
+    norm = _strip_accents(text).strip(" !?.,")
+    return norm in GREETING_WORDS or (len(norm.split()) <= 3 and any(norm.startswith(g) for g in ("alo", "xin chao", "hello", "hi ", "chao")))
+
 
 def _parse_vnd_amount(text: str) -> float | None:
     norm = _strip_accents(text)
-    # Match patterns like "50000", "50.000", "50,000", "50k", "2.5 trieu", "100 tr"
     m = re.search(r"(\d+(?:[\.,]\d+)?)\s*(ty|ti|trieu|tr|nghin|ngan|k|vnd|d|dong)?\b", norm)
     if not m:
         return None
     raw_num = m.group(1)
     unit = (m.group(2) or "").strip()
 
-    # Handle Vietnamese thousand separators like 50.000 or 1.500.000 when no unit or unit=vnd/d
     if unit in ("", "vnd", "d", "dong") and re.fullmatch(r"\d{1,3}(?:[\.,]\d{3})+", raw_num):
         val = float(raw_num.replace(".", "").replace(",", ""))
     else:
@@ -348,8 +375,11 @@ def _extract_category(text: str, default: str = "Khác") -> tuple[str, str]:
         if key in norm:
             return label, icon
 
-    # Try capturing after "danh muc ..." or "nguon ..."
-    m = re.search(r"(?:danh mục|mục|vào|nguồn)\s+([a-zA-ZÀ-ỹ0-9\s]{2,28}?)(?:\s+(?:cho|ngày|giúp|nhé|với|số|là)|[.,!?]|$)", text, re.IGNORECASE)
+    m = re.search(
+        r"(?:danh mục|mục|vào|nguồn)\s+([a-zA-ZÀ-ỹ0-9\s]{2,28}?)(?:\s+(?:cho|ngày|giúp|nhé|với|số|là)|[.,!?]|$)",
+        text,
+        re.IGNORECASE,
+    )
     if m:
         cleaned = m.group(1).strip()
         if cleaned and not cleaned.isdigit():
@@ -369,6 +399,9 @@ def _detect_symbols(text: str) -> list[str]:
 
 def build_plan(query: str) -> list[dict[str, Any]]:
     """Stage 1: Plan-and-Solve query decomposition."""
+    if _is_casual_greeting(query):
+        return []
+
     norm = _strip_accents(query)
     steps: list[dict[str, Any]] = []
     symbols = _detect_symbols(query)
@@ -432,6 +465,42 @@ def build_plan(query: str) -> list[dict[str, Any]]:
             }
         )
 
+    asks_investment_choice = any(
+        k in norm
+        for k in [
+            "co phieu nao",
+            "dau tu gi",
+            "nen dau tu",
+            "nen mua",
+            "ma nao",
+            "danh muc dau tu",
+            "tiem nang",
+        ]
+    )
+    if asks_investment_choice and not symbols:
+        steps.append(
+            {
+                "subquestion": "Đánh giá năng lực tài chính & số dư nhàn rỗi 30 ngày gần nhất",
+                "tool": "get_financial_summary",
+                "args": {"days": 30},
+            }
+        )
+        steps.append(
+            {
+                "subquestion": "Quét tổng quan thị trường chứng khoán Việt Nam & Mỹ để chọn nhóm cổ phiếu tiêu biểu",
+                "tool": "get_market_overview",
+                "args": {},
+            }
+        )
+        steps.append(
+            {
+                "subquestion": "Tổng hợp tin tức vĩ mô & doanh nghiệp mới nhất",
+                "tool": "get_market_news",
+                "args": {},
+            }
+        )
+        return steps
+
     asks_finance_summary = any(
         k in norm
         for k in [
@@ -447,7 +516,7 @@ def build_plan(query: str) -> list[dict[str, Any]]:
             "co nen mua",
         ]
     )
-    if asks_finance_summary or not steps:
+    if asks_finance_summary:
         steps.append(
             {
                 "subquestion": "Tổng hợp tình hình thu nhập, chi tiêu và số dư 30 ngày gần nhất",
@@ -455,14 +524,15 @@ def build_plan(query: str) -> list[dict[str, Any]]:
                 "args": {"days": 30},
             }
         )
-        if any(k in norm for k in ["tin tuc", "thi truong", "news"]) and not symbols:
-            steps.append(
-                {
-                    "subquestion": "Lấy tin tức tài chính nổi bật mới nhất",
-                    "tool": "get_market_news",
-                    "args": {},
-                }
-            )
+
+    if any(k in norm for k in ["tin tuc", "thi truong", "news"]) and not symbols:
+        steps.append(
+            {
+                "subquestion": "Lấy tin tức tài chính nổi bật mới nhất",
+                "tool": "get_market_news",
+                "args": {},
+            }
+        )
 
     return steps
 
@@ -471,49 +541,125 @@ def _format_vnd(amount: float) -> str:
     return f"{amount:,.0f} ₫".replace(",", ".")
 
 
-def _synthesize_with_gemini(query: str, tool_outputs: list[dict[str, Any]], model_name: str) -> str | None:
+def _synthesize_with_gemini(
+    query: str,
+    tool_outputs: list[dict[str, Any]],
+    history: list[dict[str, str]],
+    model_name: str,
+) -> str | None:
     settings = get_settings()
-    if not settings.gemini_api_key:
+    api_key = settings.gemini_api_key.strip()
+    if not api_key:
         return None
     try:
         from google import genai  # type: ignore
 
-        client = genai.Client(api_key=settings.gemini_api_key)
-        prompt = (
-            "Bạn là Trợ lý Tài chính Cá nhân AI (Plan-and-Solve AI Agent) chuyên nghiệp, trả lời bằng tiếng Việt rõ ràng, ngắn gọn, có số liệu cụ thể.\n"
-            "Không bịa số liệu ngoài kết quả công cụ bên dưới. Nếu là câu hỏi đầu tư, luôn đưa ra phân tích cân bằng (cơ hội, rủi ro, phân bổ vốn) và lưu ý đây chỉ là thông tin tham khảo.\n\n"
-            f"Câu hỏi người dùng: {query}\n\n"
-            f"Kết quả thực thi các công cụ:\n{json.dumps(tool_outputs, ensure_ascii=False, indent=2)}"
+        client = genai.Client(api_key=api_key)
+        history_block = ""
+        if history:
+            lines = [f"- {m['role']}: {m['content'][:400]}" for m in history[-6:]]
+            history_block = "Lịch sử hội thoại gần đây:\n" + "\n".join(lines) + "\n\n"
+
+        tools_block = (
+            f"Kết quả thực thi các công cụ nội bộ (dữ liệu thực tế):\n{json.dumps(tool_outputs, ensure_ascii=False, indent=2)}\n\n"
+            if tool_outputs
+            else "Không cần gọi công cụ cho câu hỏi giao tiếp/tư vấn chung này.\n\n"
         )
+
+        prompt = (
+            "Bạn là Trợ lý Tài chính Cá nhân AI (FinAgent AI) hoạt động theo kiến trúc Plan-and-Solve.\n"
+            "Hãy trả lời bằng tiếng Việt tự nhiên, sắc sảo, có lập luận phân tích rõ ràng, phù hợp đúng với câu hỏi của người dùng:\n"
+            "- Nếu người dùng chào hỏi ('alo', 'xin chào'...), hãy chào thân thiện ngắn gọn và gợi ý 3 việc bạn có thể làm ngay.\n"
+            "- Nếu có dữ liệu từ công cụ, hãy phân tích, so sánh, suy luận dựa trên số liệu thực tế đó (không bịa số liệu).\n"
+            "- Nếu là câu hỏi đầu tư (ví dụ 'nên đầu tư cổ phiếu nào'), hãy phân tích dựa trên số dư nhàn rỗi của người dùng, so sánh 3 nhóm cổ phiếu tiêu biểu (tăng trưởng công nghệ, phòng thủ/ngân hàng, quốc tế) kèm rủi ro và chiến lược giải ngân từng phần (DCA), và ghi chú ngắn rằng đây là thông tin tham khảo.\n\n"
+            f"{history_block}"
+            f"{tools_block}"
+            f"Câu hỏi hiện tại của người dùng: {query}"
+        )
+
         models_to_try = [model_name] + [m for m in settings.gemini_models if m != model_name]
         for m in models_to_try:
             try:
                 resp = client.models.generate_content(model=m, contents=prompt)
                 if resp and getattr(resp, "text", None):
                     return resp.text.strip()
-            except Exception:
+            except Exception as exc:
+                print(f"[FinAgent Gemini fallback] model={m} error={exc}")
                 continue
-    except Exception:
+    except Exception as exc:
+        print(f"[FinAgent Gemini init error] {exc}")
         return None
     return None
 
 
 def _synthesize_fallback(query: str, tool_outputs: list[dict[str, Any]]) -> str:
+    if _is_casual_greeting(query):
+        return (
+            "Chào bạn! Tôi là **Trợ lý Tài chính AI Agent (FinAgent AI)**.\n\n"
+            "Bạn có thể trò chuyện tự nhiên với tôi về:\n"
+            "- **Ghi nhận thu/chi nhanh:** *\"Thêm khoản chi 85.000 vào danh mục ăn uống\"*\n"
+            "- **Phân tích dòng tiền cá nhân:** *\"Tổng quan tài chính 30 ngày qua của tôi\"*\n"
+            "- **Phân tích & gợi ý đầu tư:** *\"Tôi nên đầu tư cổ phiếu nào với số dư hiện tại?\"* hoặc *\"Phân tích cổ phiếu FPT và dự báo 5 ngày\"*"
+        )
+
     parts: list[str] = []
+    finance_ctx: dict[str, Any] | None = None
+
     for item in tool_outputs:
         tool = item["tool"]
         res = item["result"]
 
         if tool == "add_expense" and res.get("status") == "created":
             parts.append(
-                f"Đã thêm thành công khoản chi **{_format_vnd(res['amount'])}** vào danh mục **{res['category']}** (ngày {res['date']}). Dữ liệu trên bảng điều khiển và mục Chi tiêu đã được cập nhật."
+                f"Đã thêm thành công khoản chi **{_format_vnd(res['amount'])}** vào danh mục **{res['category']}** (ngày {res['date']}). Dữ liệu trên Trang chủ và mục Chi tiêu đã được cập nhật."
             )
         elif tool == "add_income" and res.get("status") == "created":
             parts.append(
-                f"Đã thêm thành công khoản thu nhập **{_format_vnd(res['amount'])}** từ nguồn **{res['source']}** (ngày {res['date']}). Dữ liệu trên bảng điều khiển và mục Thu nhập đã được cập nhật."
+                f"Đã thêm thành công khoản thu nhập **{_format_vnd(res['amount'])}** từ nguồn **{res['source']}** (ngày {res['date']}). Dữ liệu trên Trang chủ và mục Thu nhập đã được cập nhật."
             )
         elif tool == "add_to_watchlist" and res.get("status") == "added":
             parts.append(f"Đã thêm **{res['symbol']} ({res['name']})** vào Danh sách theo dõi (Watchlist) của bạn.")
+        elif tool == "get_financial_summary":
+            finance_ctx = res
+            top_cats = ", ".join(
+                f"{c['category']} ({_format_vnd(c['amount'])})" for c in res.get("top_expense_categories", [])[:3]
+            )
+            parts.append(
+                f"### 1. Đánh giá năng lực tài chính của bạn ({res['period_days']} ngày gần nhất)\n"
+                f"- **Tổng thu nhập:** {_format_vnd(res['total_income'])} | **Tổng chi tiêu:** {_format_vnd(res['total_expense'])}\n"
+                f"- **Số dư ròng:** **{_format_vnd(res['total_balance'])}** (tỷ lệ tiết kiệm `{res['savings_rate_pct']}%`)"
+                + (f"\n- **Nhóm chi lớn nhất:** {top_cats}" if top_cats else "")
+            )
+        elif tool == "get_market_overview":
+            gainers = res.get("top_gainers_vn", [])
+            us_list = res.get("highlighted_us", [])
+            vn_lines = "\n".join(
+                f"- **{a['symbol']}** ({a['name']}): {a['current_price']:,.0f} ₫ (`{a['change_pct']:+.2f}%`)"
+                for a in gainers
+            )
+            us_lines = "\n".join(
+                f"- **{a['symbol']}** ({a['name']}): ${a['current_price']:,.2f} (`{a['change_pct']:+.2f}%`)"
+                for a in us_list[:3]
+            )
+            investable = max(0.0, (finance_ctx["total_balance"] * 0.5) if finance_ctx else 0.0)
+            alloc_note = (
+                f"\n- Với số dư ròng hiện tại, bạn nên giữ lại khoảng **50%** làm quỹ dự phòng và chỉ nên phân bổ khoảng **{_format_vnd(investable)}** để đầu tư giải ngân từng phần (DCA)."
+                if investable > 0
+                else ""
+            )
+            parts.append(
+                "### 2. Phân tích & Gợi ý nhóm cổ phiếu tiêu biểu\n"
+                "**Nhóm Việt Nam nổi bật (HOSE):**\n"
+                f"{vn_lines}\n\n"
+                "**Nhóm Quốc tế / Công nghệ (NASDAQ):**\n"
+                f"{us_lines}\n\n"
+                "### 3. Gợi ý chiến lược phân bổ theo khẩu vị rủi ro\n"
+                "- **An toàn / Tích sản (50%):** Ưu tiên cổ phiếu đầu ngành có dòng tiền và cổ tức ổn định như **VCB.VN**, **VNM.VN** hoặc **AAPL**.\n"
+                "- **Tăng trưởng (35%):** Các mã công nghệ có động lực AI/chuyển đổi số mạnh như **FPT.VN**, **NVDA**, **MSFT**.\n"
+                "- **Phòng thủ (15%):** Giữ tiền mặt hoặc vàng (**GC=F**) để cân bằng khi thị trường rung lắc."
+                f"{alloc_note}\n"
+                "- *Lưu ý: Phân tích từ AI Agent chỉ mang tính chất tham khảo, không phải khuyến nghị đầu tư bắt buộc.*"
+            )
         elif tool == "get_asset_detail" and not res.get("error"):
             fc = res.get("forecast", {})
             unit = res.get("currency", "USD")
@@ -542,27 +688,14 @@ def _synthesize_fallback(query: str, tool_outputs: list[dict[str, Any]]) -> str:
                 f"- **{n['title']}** *({n['source']} • {n['published_ago']})*" for n in res["news"][:3]
             )
             parts.append(f"### Tin tức thị trường liên quan\n{news_lines}")
-        elif tool == "get_financial_summary":
-            top_cats = ", ".join(
-                f"{c['category']} ({_format_vnd(c['amount'])})" for c in res.get("top_expense_categories", [])[:3]
-            )
-            parts.append(
-                f"### Tổng quan tài chính cá nhân ({res['period_days']} ngày gần nhất)\n"
-                f"- **Tổng thu nhập:** {_format_vnd(res['total_income'])} ({res['income_count']} giao dịch)\n"
-                f"- **Tổng chi tiêu:** {_format_vnd(res['total_expense'])} ({res['expense_count']} giao dịch)\n"
-                f"- **Số dư ròng:** **{_format_vnd(res['total_balance'])}** (tỷ lệ tiết kiệm `{res['savings_rate_pct']}%`)"
-                + (f"\n- **Nhóm chi lớn nhất:** {top_cats}" if top_cats else "")
-            )
 
-    if any(k in _strip_accents(query) for k in ["nen dau tu", "co nen mua"]):
-        parts.append(
-            "### Gợi ý quản trị rủi ro\n"
-            "- Chỉ nên phân bổ phần vốn nhàn rỗi sau khi đã giữ quỹ dự phòng 3–6 tháng chi tiêu.\n"
-            "- Nên giải ngân từng phần (DCA) thay vì tất tay một thời điểm để giảm rủi ro biến động ngắn hạn.\n"
-            "- *Lưu ý: Phân tích từ AI Agent chỉ mang tính chất tham khảo, không phải khuyến nghị đầu tư bắt buộc.*"
+    if not parts:
+        return (
+            f"Tôi đã nhận câu hỏi: *\"{query}\"*.\n\n"
+            "Để tôi phân tích sâu hơn, bạn có thể nêu rõ mã cổ phiếu (VD: **FPT**, **AAPL**, **VCB**, **BTC**) hoặc mục tiêu tài chính (VD: *\"Tôi nên đầu tư cổ phiếu nào?\"*, *\"Thêm khoản chi 50.000 ăn uống\"*)."
         )
 
-    return "\n\n".join(parts) if parts else "Tôi đã tiếp nhận yêu cầu của bạn. Bạn có thể yêu cầu thêm thu/chi, xem báo cáo tài chính hoặc phân tích mã cổ phiếu/crypto cụ thể."
+    return "\n\n".join(parts)
 
 
 def run_plan_and_solve_stream(
@@ -580,6 +713,15 @@ def run_plan_and_solve_stream(
     """
     t0 = time.perf_counter()
 
+    # Load recent conversation history before adding current message
+    prior_msgs = db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(desc(Message.created_at))
+        .limit(6)
+    ).all()
+    history = [{"role": m.role, "content": m.content} for m in reversed(prior_msgs)]
+
     # Persist user message immediately
     user_msg = Message(conversation_id=conversation.id, role="user", content=user_query)
     db.add(user_msg)
@@ -593,64 +735,74 @@ def run_plan_and_solve_stream(
 
     # Stage 1: Planning
     plan = build_plan(user_query)
-    yield _sse(
-        "step",
-        {
-            "stage": "planning",
-            "label": f"Đang lập kế hoạch ({len(plan)} bước xử lý)",
-            "subquestions": [p["subquestion"] for p in plan],
-        },
-    )
+    if plan:
+        yield _sse(
+            "step",
+            {
+                "stage": "planning",
+                "label": f"Đang lập kế hoạch ({len(plan)} bước xử lý)",
+                "subquestions": [p["subquestion"] for p in plan],
+            },
+        )
+    else:
+        yield _sse(
+            "step",
+            {
+                "stage": "planning",
+                "label": "Đang phân tích ngữ cảnh hội thoại",
+                "subquestions": [],
+            },
+        )
 
     # Stage 2: Semantic Tool Search + Execution
-    matched_candidates = registry.semantic_search(user_query, top_k=3)
-    yield _sse(
-        "step",
-        {
-            "stage": "tool_search",
-            "label": "Đang tìm kiếm công cụ phù hợp trong Tool Registry",
-            "candidates": [{"name": spec.name, "score": sc} for spec, sc in matched_candidates],
-        },
-    )
-
     tool_outputs: list[dict[str, Any]] = []
     tools_used: list[str] = []
     mutated_entities: list[str] = []
 
-    for step in plan:
-        tool_name = step["tool"]
-        spec = registry.get(tool_name)
-        if not spec:
-            continue
+    if plan:
+        matched_candidates = registry.semantic_search(user_query, top_k=3)
         yield _sse(
             "step",
             {
-                "stage": "tool_call",
-                "label": f"Đang thực thi `{tool_name}`: {step['subquestion']}",
-                "tool": tool_name,
-            },
-        )
-        result = spec.fn(db=db, user=user, **step.get("args", {}))
-        tools_used.append(tool_name)
-        if spec.mutates and spec.mutates not in mutated_entities and not result.get("error"):
-            mutated_entities.append(spec.mutates)
-        tool_outputs.append({"tool": tool_name, "subquestion": step["subquestion"], "result": result})
-        yield _sse(
-            "step",
-            {
-                "stage": "tool_result",
-                "label": f"Hoàn tất `{tool_name}`",
-                "tool": tool_name,
+                "stage": "tool_search",
+                "label": "Đang tìm kiếm công cụ phù hợp trong Tool Registry",
+                "candidates": [{"name": spec.name, "score": sc} for spec, sc in matched_candidates],
             },
         )
 
+        for step in plan:
+            tool_name = step["tool"]
+            spec = registry.get(tool_name)
+            if not spec:
+                continue
+            yield _sse(
+                "step",
+                {
+                    "stage": "tool_call",
+                    "label": f"Đang thực thi `{tool_name}`: {step['subquestion']}",
+                    "tool": tool_name,
+                },
+            )
+            result = spec.fn(db=db, user=user, **step.get("args", {}))
+            tools_used.append(tool_name)
+            if spec.mutates and spec.mutates not in mutated_entities and not result.get("error"):
+                mutated_entities.append(spec.mutates)
+            tool_outputs.append({"tool": tool_name, "subquestion": step["subquestion"], "result": result})
+            yield _sse(
+                "step",
+                {
+                    "stage": "tool_result",
+                    "label": f"Hoàn tất `{tool_name}`",
+                    "tool": tool_name,
+                },
+            )
+
     # Stage 3: Synthesis & Token Streaming
-    answer = _synthesize_with_gemini(user_query, tool_outputs, model_name)
+    answer = _synthesize_with_gemini(user_query, tool_outputs, history, model_name)
     used_model = model_name if answer else f"{model_name} (local-grounded)"
     if not answer:
         answer = _synthesize_fallback(user_query, tool_outputs)
 
-    # Stream in clean chunks
     chunk_size = 48
     for idx in range(0, len(answer), chunk_size):
         yield _sse("token", {"chunk": answer[idx : idx + chunk_size]})

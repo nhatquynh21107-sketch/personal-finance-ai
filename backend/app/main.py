@@ -85,7 +85,15 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 @app.get("/api/v1/health")
 def health():
-    return ok({"status": "healthy", "service": settings.app_name, "env": settings.app_env})
+    return ok(
+        {
+            "status": "healthy",
+            "service": settings.app_name,
+            "env": settings.app_env,
+            "gemini_configured": bool(settings.gemini_api_key.strip()),
+            "gemini_model": settings.gemini_model_primary,
+        }
+    )
 
 
 app.include_router(auth_router, prefix="/api/v1")

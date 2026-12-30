@@ -47,9 +47,72 @@ const SUGGESTED_PROMPTS = [
 
 const MODEL_OPTIONS = [
   { value: "gemini-2.5-flash", label: "Gemini 2.5 Flash (Nhanh)" },
-  { value: "gemini-2.5-pro", label: "Gemini 2.5 Pro (Chuyên sâu)" },
+  { value: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite" },
   { value: "gemini-2.0-flash", label: "Gemini 2.0 Flash" },
 ];
+
+function renderInlineMarkdown(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code key={idx} className="px-1.5 py-0.5 rounded bg-slate-100 text-violet-700 text-xs font-mono">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return (
+        <em key={idx} className="italic text-slate-600">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function FormattedMessage({ content }: { content: string }) {
+  const lines = content.split("\n");
+  return (
+    <div className="space-y-1.5">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <div key={idx} className="h-1" />;
+        if (line.startsWith("### ")) {
+          return (
+            <h4 key={idx} className="font-bold text-slate-900 text-sm pt-1">
+              {renderInlineMarkdown(line.slice(4))}
+            </h4>
+          );
+        }
+        if (line.startsWith("## ")) {
+          return (
+            <h3 key={idx} className="font-bold text-slate-900 text-[15px] pt-1">
+              {renderInlineMarkdown(line.slice(3))}
+            </h3>
+          );
+        }
+        if (line.startsWith("- ") || line.startsWith("* ")) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="text-violet-600 mt-0.5">•</span>
+              <span className="flex-1">{renderInlineMarkdown(line.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineMarkdown(line)}</p>;
+      })}
+    </div>
+  );
+}
 
 export default function AIAgentDrawer({
   onDataMutated,
@@ -333,13 +396,17 @@ export default function AIAgentDrawer({
                   className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                 >
                   <div
-                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                       msg.role === "user"
-                        ? "bg-violet-600 text-white rounded-br-sm"
+                        ? "bg-violet-600 text-white rounded-br-sm whitespace-pre-wrap"
                         : "bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-xs"
                     }`}
                   >
-                    <div>{msg.content}</div>
+                    {msg.role === "assistant" ? (
+                      <FormattedMessage content={msg.content} />
+                    ) : (
+                      <div>{msg.content}</div>
+                    )}
                     {msg.role === "assistant" && msg.metadata && (
                       <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                         {msg.metadata.tools_used && msg.metadata.tools_used.length > 0 && (
@@ -381,8 +448,8 @@ export default function AIAgentDrawer({
                   )}
 
                   {streamingText && (
-                    <div className="max-w-[88%] rounded-2xl rounded-bl-sm bg-white border border-slate-200 px-4 py-3 text-sm text-slate-800 whitespace-pre-wrap shadow-xs">
-                      {streamingText}
+                    <div className="max-w-[88%] rounded-2xl rounded-bl-sm bg-white border border-slate-200 px-4 py-3 text-sm text-slate-800 shadow-xs">
+                      <FormattedMessage content={streamingText} />
                       <span className="inline-block w-1.5 h-4 bg-violet-500 ml-1 animate-pulse align-middle" />
                     </div>
                   )}
